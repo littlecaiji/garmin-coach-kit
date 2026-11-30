@@ -728,7 +728,10 @@ def _advance_endurance(state, long_km, long_min, planned_min, log, long_if=0):
                    f"{e['long_ride_min']}min（周末长距离是核心课，本周优先补回）")
         return
     ratio = long_min / planned_min if planned_min else 0
-    too_hard = long_if and float(long_if) > LONG_RIDE_IF_MAX
+    # 强度判据只在「时长真的骑够了」时才有意义。一次 85min 的阈值课如果被
+    # 当成「长骑」（ratio 只有 47%），说它「骑成节奏课」就是自相矛盾 ——
+    # 真正该说的是「长骑没骑」。所以这里必须和 ratio 绑定。
+    too_hard = bool(long_if) and float(long_if) > LONG_RIDE_IF_MAX and ratio >= 0.9
     if ratio >= 0.9 and not too_hard:
         e["consecutive_long_ok"] += 1
         if e["consecutive_long_ok"] >= 2 and e["long_ride_min"] < LONG_RIDE_HARD_CAP:
@@ -1013,11 +1016,24 @@ def compliance_from(sessions_quality, strength_sessions, long_act, ftp_estimate)
     }
 
 
-def longest_ride(acts):
-    """上周（或本周）骑行里距离最长的一次。"""
+def longest_ride(acts, exclude=None):
+    """上周（或本周）骑行里距离最长的一次。
+
+    ⚠️ 「距离最长的骑行」不等于「长骑」。2026-11-30 实测踩到：上周只做了
+    周一阈值 4×10 和周三 VO2 6×3，周六长骑没做 —— 但阈值课是 42.9km，
+    比同周任何一次骑行都长，于是它被当成「长骑」，报告写出
+    「🔴 上周长骑 85min 时长够了，但 IF 0.83 骑成节奏课」这种自相矛盾的话
+    （85min 只有计划的 47%，根本谈不上「时长够了」），真正的信息
+    「**长骑根本没骑**」反而被盖掉了。
+
+    所以这里必须把结构化质量课排除掉：它们不是长骑。
+    exclude 传质量课会话列表（`compliance_from` 里那批），按 name 匹配。
+    """
+    names = {(s.get("name") or "") for s in (exclude or []) if s.get("name")}
     rides = [a for a in acts
              if (a.get("distance") or 0) > 0
-             and a.get("activityType", {}).get("typeKey", "") not in ("strength_training",)]
+             and a.get("activityType", {}).get("typeKey", "") not in ("strength_training",)
+             and (a.get("name") or "") not in names]
     return max(rides, key=lambda a: a.get("distance") or 0) if rides else None
 
 

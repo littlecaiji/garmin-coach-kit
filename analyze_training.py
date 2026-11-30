@@ -349,7 +349,9 @@ def main():
     planned_long = coach_state.planned_long_ride_min(
         state, state["goal"].get("phase") or "base")
     compliance = coach_state.compliance_from(
-        quality, strength_n, coach_state.longest_ride(_acts_last), ftp_est)
+        quality, strength_n,
+        # 质量课不算长骑：否则「没骑长骑」会被误报成「长骑骑成了节奏课」。
+        coach_state.longest_ride(_acts_last, exclude=quality), ftp_est)
     compliance["planned_long_ride_min"] = planned_long
     state, decisions = coach_state.advance(state, compliance, tsb, gate=gate)
     coach_state.save(state)

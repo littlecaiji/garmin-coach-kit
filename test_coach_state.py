@@ -168,6 +168,38 @@ _st, _ = run(_hard, state=_st)
 _st, _ = run(_hard, state=_st)
 check("连续两周硬骑 → 基准仍 135", _st["endurance"]["long_ride_min"], 135)
 
+# ⚠️ 2026-11-30 实测踩到：上周只做了周一阈值 4×10（85min/42.9km）和周三 VO2，
+# 周六长骑没做。阈值课成了「距离最长的一次骑行」，被当成长骑，于是报告写出
+# 「🔴 长骑 85min 时长够了，但 IF 0.83 骑成节奏课」——85min 只有计划的 47%，
+# 根本谈不上「时长够了」，真正该说的「长骑没骑」反而被盖掉。两处都要锁死。
+_acts = [
+    {"name": "建议·阈值课 4×10min", "distance": 42900, "duration": 5100,
+     "activityType": {"typeKey": "cycling"}},
+    {"name": "建议·VO2max间歇 6×3min", "distance": 30500, "duration": 3660,
+     "activityType": {"typeKey": "cycling"}},
+]
+_quality = [{"name": "建议·阈值课 4×10min"}, {"name": "建议·VO2max间歇 6×3min"}]
+check("质量课不算长骑（排除后无长骑）",
+      cs.longest_ride(_acts, exclude=_quality), None)
+check("不传 exclude 时仍取最长（向后兼容）",
+      cs.longest_ride(_acts)["name"], "建议·阈值课 4×10min")
+check("真长骑仍能被选中",
+      cs.longest_ride(_acts + [{"name": "宁波 公路骑行", "distance": 99000,
+                                "duration": 13920,
+                                "activityType": {"typeKey": "cycling"}}],
+                      exclude=_quality)["name"], "宁波 公路骑行")
+
+# 时长只完成 47% 时，即使 IF 超线也不能说「时长够了」，要按未达标处理
+_short = {"strength_sessions": 2, "quality": {}, "long_ride_km": 42.9,
+          "long_ride_min": 85, "planned_long_ride_min": 180, "long_ride_if": 0.83}
+_ss, _sl = run(_short, state=base())
+check("85min/计划180（47%）→ 基准不涨",
+      _ss["endurance"]["long_ride_min"], 135)
+check("47% 完成时不该说「时长够了」",
+      any("时长够了" in x for x in _sl), False)
+check("47% 完成时按未达标处理",
+      any("未达标" in x for x in _sl), True)
+
 print("\n── 8. FTP 不被自动上调 ──")
 st, log = run({"strength_sessions": 2, "quality": {}, "long_ride_km": 0,
                "long_ride_min": 0, "ftp_estimate": 225.0})
