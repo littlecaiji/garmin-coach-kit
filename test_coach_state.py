@@ -622,6 +622,14 @@ check("CP20 协议总时长 = 65min",
       (cs.CP20_WARMUP_MIN + cs.CP20_BLOWOUT_MIN + cs.CP20_RECOVER_MIN
        + cs.CP20_TEST_MIN + cs.CP20_COOLDOWN_MIN), 65)
 
+# 配速锚点：11/30 那次失败是因为 20min 段完全不给上限，开局冲到 287W 就崩了。
+# 锚点必须落在「明显高于当前 FTP、但低于能撑 8 分钟的上限」之间，否则又白测。
+check("CP20 配速锚点存在且是 5 的整数倍", cs.CP20_PACE_ANCHOR % 5, 0)
+check("配速锚点高于当前 FTP（否则起步被压太低、结果偏低）",
+      cs.CP20_PACE_ANCHOR > cs.DEFAULT_STATE["ftp"]["current"], True)
+check("配速锚点低于 11/30 实测的 best-5min 278W（否则一开局就崩）",
+      cs.CP20_PACE_ANCHOR < 278, True)
+
 # ── 身体指标取数（analyze_training._fetch_body_metrics）────────────────────
 # 锁两件事：
 #   1) 「昨夜 HRV」必须取到**今天凌晨**那一夜，不能停在「上周日」——

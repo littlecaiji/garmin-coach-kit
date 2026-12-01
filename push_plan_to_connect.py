@@ -588,6 +588,9 @@ def build_plan(ftp, hot=False, state=None):
     _ftp_test = coach_state.ftp_test_day(st)
     if _ftp_test:
         _fo = _ftp_test["offset"]
+        _venue = str((st.get("ftp_test") or {}).get("venue") or "outdoor").strip().lower()
+        # 配速锚点与报告同源（coach_state.CP20_PACE_ANCHOR），否则「报告说 A、手表推 B」。
+        _anchor = coach_state.CP20_PACE_ANCHOR
         plan = [p for p in plan if p[0] != _fo]
         plan.append((
             _fo, d(_fo),
@@ -595,9 +598,12 @@ def build_plan(ftp, hot=False, state=None):
                 f"{NAME_PREFIX}·FTP 测试（CP20）",
                 "FTP 测试：热身20min → 5min全力（清糖原，不计结果）→ 恢复10min"
                 " → 20min全力（这一段决定 FTP）→ 冷身10min。"
-                "⚠️ 室内先把 ERG 关掉、切坡度/阻力模式，靠换挡+踏频控功率；"
-                "ERG 会把功率锁住，测不出真实上限。"
-                "测试段选一个 cadence 固定（85-90），尽量少换挡；匀速起步别第 1 分钟就冲。",
+                f"⚠️ 配速：前3min 封顶 {_anchor}W，第4-10min {_anchor}-{_anchor+20}W，"
+                f"最后5min有余量再放到 {_anchor+20}W 以上。开局冲 280W 会在第 8 分钟崩掉，"
+                "20min 平均反而更低。"
+                + ("户外选 20min 内不用停车的路段，平路或 1-3% 缓上坡最好。"
+                   if _venue != "indoor" else
+                   "室内先关 ERG、切坡度/阻力模式 —— ERG 会把功率锁住，测不出真实上限。"),
                 CYCLING,
                 [
                     _step(1, 600, "warmup", 1, POWER, float(z1_lo), float(z1_hi),
@@ -608,8 +614,10 @@ def build_plan(ftp, hot=False, state=None):
                           desc="5min 全力：清糖原，耗尽无氧储备，这一段不计入结果"),
                     _step(4, coach_state.CP20_RECOVER_MIN * 60, "recovery", 4, NO_TARGET,
                           desc="轻松骑 10min，完全恢复再开始"),
+                    # 不给功率目标：给了区间就会照着区间骑，反而低估。
+                    # 但必须给起手段的上限，否则会像 11/30 那次开局 287W 直接崩。
                     _step(5, coach_state.CP20_TEST_MIN * 60, "active", 8, NO_TARGET,
-                          desc="20min 全力 —— 这一段决定 FTP。匀速起步，别第一分钟就冲"),
+                          desc=f"20min 全力：前3min 不超过 {_anchor}W，稳起步，后段有余量再加速"),
                     _step(6, coach_state.CP20_COOLDOWN_MIN * 60, "cooldown", 2,
                           POWER, float(z1_lo), float(z1_hi),
                           desc=f"冷身 Z1 {z1_lo}-{z1_hi}W"),
