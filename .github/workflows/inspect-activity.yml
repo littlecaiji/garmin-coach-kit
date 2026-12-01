@@ -1,0 +1,99 @@
+name: 单次活动体检（只读）
+
+# 用途：把某一天的 Garmin 活动明细（分段功率 / 峰值功率曲线 / 心率走向）打到日志里。
+# 周报只能回答「这周练得怎样」，回答不了「这一次到底发生了什么」——
+# 判断「中途放弃的那次测试，前半段数据能不能用」必须看 lap 级功率。
+#
+# ⚠️ 与其它工作流共用同一族 token（轮转的），所以：
+#   1. concurrency group 必须是 garmin-tokens，绝不能和保活/国服同步同时跑；
+#   2. 跑完必须把 token 变化回写 secret —— 只读不写回 = 烧掉一张票。
+#
+# 只读，不碰 state、不推课表、不发通知。
+
+on:
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "日期 YYYY-MM-DD（留空 = 昨天）"
+        type: string
+        default: ""
+      activity_id:
+        description: "直接指定 activityId（可选，优先于日期）"
+        type: string
+        default: ""
+      quiet_minutes:
+        description: "不打印逐分钟明细（日志更短）"
+        type: boolean
+        default: false
+
+concurrency:
+  group: garmin-tokens
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      TZ: Asia/Shanghai
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+
+      - name: 还原 token（从 secret）
+        env:
+          GARMIN_TOKENS_B64: ${{ secrets.GARMIN_TOKENS_B64 }}
+        run: |
+          if [ -z "$GARMIN_TOKENS_B64" ]; then
+            echo "::error::缺少 secret GARMIN_TOKENS_B64"
+            exit 1
+          fi
+          mkdir -p ~/.garminconnect
+          echo "$GARMIN_TOKENS_B64" | base64 -d > ~/.garminconnect/garmin_tokens.json
+          chmod 600 ~/.garminconnect/garmin_tokens.json
+          echo "BEFORE=$(sha256sum ~/.garminconnect/garmin_tokens.json | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: 体检
+        env:
+          IN_DATE: ${{ inputs.date }}
+          IN_ID: ${{ inputs.activity_id }}
+          QUIET: ${{ inputs.quiet_minutes == true && '1' || '0' }}
+        run: |
+          ARGS=""
+          [ -n "$IN_DATE" ] && ARGS="$ARGS --date $IN_DATE"
+          [ -n "$IN_ID" ]   && ARGS="$ARGS --id $IN_ID"
+          [ "$QUIET" = "1" ] && ARGS="$ARGS --quiet-minutes"
+          python inspect_activity.py $ARGS
+
+      - name: 回写 token（仅当轮转了）
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          AFTER=$(sha256sum ~/.garminconnect/garmin_tokens.json 2>/dev/null | cut -d' ' -f1)
+          if [ -z "$AFTER" ] || [ "$AFTER" = "$BEFORE" ]; then
+            echo "::notice::token 未变化，无需回写"
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::token 已轮转但缺少 GH_PAT —— 不回写会让 secret 里的 token 变成废票"
+            exit 1
+          fi
+          base64 -w0 ~/.garminconnect/garmin_tokens.json > /tmp/token.b64
+          gh secret set GARMIN_TOKENS_B64 --repo "${{ github.repository }}" \
+            --body "$(cat /tmp/token.b64)"
+          echo "::notice::GARMIN_TOKENS_B64 已回写（本次运行触发了 token 轮转）"

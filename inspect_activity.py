@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""单次活动体检：分段（lap）+ 峰值功率曲线 + 心率走向。
+
+## 为什么需要它
+
+周报只回答「这周练得怎么样」，回答不了「这一次到底发生了什么」。而实际决策
+经常卡在后者：2026-11-30 室内 CP20 因体温被迫中止，用户反馈「前半段功率还不错」
+—— 这种「中止前的数字能不能用」的判断，必须看 lap 级功率 + 当时心率，
+看周汇总永远看不出来。
+
+## 用法
+
+    python3 inspect_activity.py                    # 昨天
+    python3 inspect_activity.py --date 2026-11-30
+    python3 inspect_activity.py --date 2026-11-30 --id 1234567890   # 直接指定活动
+
+输出全部走 stdout（Actions 日志里直接可读），不写文件、不动 state。
+
+## ⚠️ token 轮转
+
+本脚本只读，但 garminconnect 在 access token 临近过期时会**自动刷新**，
+而 refresh token 是轮转的 —— 刷新结果必须写回 secret，否则这张票就废了。
+所以调用方（inspect-activity.yml）在跑完后必须做 dump + 回写，
+并且与其它工作流共用 concurrency group `garmin-tokens`。见 keepalive_token.py 的说明。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from datetime import date, timedelta
+
+from garminconnect import Garmin
+
+TOKEN_DIR = os.path.expanduser("~/.garminconnect")
+
+
+# ────────────────────────────── 连接 ──────────────────────────────
+def connect():
+    if not os.path.isdir(TOKEN_DIR):
+        sys.exit(f"❌ 找不到 token 目录 {TOKEN_DIR}")
+    c = Garmin()
+    c.login(TOKEN_DIR)
+    try:
+        c.client.dump(TOKEN_DIR)          # 轮转结果立刻落盘，供 workflow 回写
+    except Exception as e:
+        print(f"   ⚠️ token 回写失败（{type(e).__name__}: {e}）")
+    return c
+
+
+# ────────────────────────────── 小工具 ──────────────────────────────
+def _num(v, default=0.0):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _fmt(v, unit="", nd=0):
+    if v is None:
+        return "—"
+    try:
+        return f"{float(v):.{nd}f}{unit}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _dur(sec):
+    sec = int(_num(sec))
+    if sec <= 0:
+        return "—"
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+# ────────────────────────────── 峰值功率 ──────────────────────────────
+POWER_KEYS = ("directPower", "directCorrectedPower", "directPowerB")
+HR_KEYS = ("directHeartRate", "directHeartRateB")
+TIME_KEYS = ("sumElapsed", "sumElapsedB")
+
+
+def _series(details, keys):
+    """从 activityDetailsMetrics 里抽一条序列；找不到返回 None。"""
+    desc = details.get("metricDescriptors") or []
+    index = {}
+    for m in desc:
+        k = m.get("key")
+        if k:
+            index.setdefault(k, m.get("metricsIndex"))
+    idx = next((index[k] for k in keys if k in index), None)
+    if idx is None:
+        return None
+    rows = details.get("activityDetailMetrics") or []
+    out = []
+    for r in rows:
+        vals = r.get("metrics") or []
+        out.append(vals[idx] if idx < len(vals) else None)
+    return out
+
+
+def peak_curve(power, dt, windows=(60, 300, 600, 1200, 1800, 2700, 3600)):
+    """每个窗口的最长平均功率。dt = 采样间隔（秒）。
+
+    窗口内非空样本占比 <70% 视为数据不足，跳过 —— 否则中途断记会被算成「零功率」，
+    把一个间断的骑法误判成掉功率。
+    """
+    if not power or dt <= 0:
+        return []
+    out = []
+    n = len(power)
+    for sec in windows:
+        w = max(1, int(round(sec / dt)))
+        if w > n:
+            break
+        best, cur_sum, cur_cnt = 0.0, 0.0, 0
+        for i, v in enumerate(power):
+            if v is not None:              # 断记样本不参与均值，只影响填充率
+                cur_sum += float(v)
+                cur_cnt += 1
+            if i >= w:
+                old = power[i - w]
+                if old is not None:
+                    cur_sum -= float(old)
+                    cur_cnt -= 1
+            if i >= w - 1 and cur_cnt >= 0.7 * w:
+                avg = cur_sum / cur_cnt
+                if avg > best:
+                    best = avg
+        if best > 0:
+            out.append((sec, best))
+    return out
+
+
+def minute_trace(series, dt, last_n=25):
+    """按分钟聚合，返回 [(min, avg)]；用于看心率/功率的时间走向。"""
+    if not series or dt <= 0:
+        return []
+    per_min = max(1, int(round(60.0 / dt)))
+    out = []
+    for i in range(0, len(series), per_min):
+        chunk = [v for v in series[i:i + per_min] if v is not None]
+        if chunk:
+            out.append((i // per_min + 1, sum(chunk) / len(chunk)))
+    return out[-last_n:] if last_n else out
+
+
+# ────────────────────────────── 主流程 ──────────────────────────────
+def inspect(g, act, show_minutes=True):
+    aid = act.get("activityId")
+    name = (act.get("activityName") or "").strip()
+    print("\n" + "═" * 78)
+    print(f"活动 {aid} ｜ {name}")
+    print("─" * 78)
+
+    dur = _num(act.get("duration") or act.get("elapsedDuration"))
+    dist = _num(act.get("distance")) / 1000.0
+    print(f"开始        ：{str(act.get('startTimeLocal') or '?')[:19]}")
+    print(f"类型        ：{(act.get('activityType') or {}).get('typeKey', '?')}"
+          f" ｜ 时长 {_dur(dur)} ｜ 距离 {dist:.2f}km")
+    print(f"平均功率    ：{_fmt(act.get('avgPower'), 'W')}"
+          f" ｜ NP {_fmt(act.get('normPower') or act.get('normPower2'), 'W')}"
+          f" ｜ 最大 {_fmt(act.get('maxPower'), 'W')}")
+    print(f"训练负荷    ：TSS {_fmt(act.get('trainingStressScore'), '', 1)}"
+          f" ｜ IF {_fmt(act.get('intensityFactor'), '', 2)}")
+    print(f"心率        ：平均 {_fmt(act.get('averageHR'), '')}"
+          f" ｜ 最高 {_fmt(act.get('maxHR'), '')}")
+    print(f"踏频        ：平均 {_fmt(act.get('averageBikingCadenceInRevPerMinute'), '')}"
+          f" ｜ 最高 {_fmt(act.get('maxBikingCadenceInRevPerMinute'), '')}")
+    print(f"卡路里      ：{_fmt(act.get('calories'), '')}"
+          f" ｜ 有氧训练效果 {_fmt(act.get('aerobicTrainingEffect'), '', 1)}")
+
+    # ── 分段 ──
+    try:
+        splits = g.get_activity_splits(aid) or {}
+        laps = splits.get("lapDTOs") or []
+    except Exception as e:
+        laps = []
+        print(f"\n分段         ：读取失败（{type(e).__name__}）")
+    if laps:
+        print(f"\n分段（{len(laps)} 个）")
+        print("  #  时长      距离km   平均W    NP    平均HR  最大HR  踏频")
+        for i, lap in enumerate(laps, 1):
+            print(f"  {i:<2} {_dur(lap.get('duration')):<9} "
+                  f"{_num(lap.get('distance')) / 1000.0:6.2f}  "
+                  f"{_fmt(lap.get('averagePower'), '', 0):>6}  "
+                  f"{_fmt(lap.get('normalizedPower') or lap.get('avgPower'), '', 0):>5}  "
+                  f"{_fmt(lap.get('averageHR'), '', 0):>6}  "
+                  f"{_fmt(lap.get('maxHR'), '', 0):>6}  "
+                  f"{_fmt(lap.get('averageBikeCadence'), '', 0):>5}")
+
+    # ── 采样流 ──
+    try:
+        details = g.get_activity_details(aid) or {}
+    except Exception as e:
+        print(f"\n采样流       ：读取失败（{type(e).__name__}）")
+        return
+
+    power = _series(details, POWER_KEYS)
+    hr = _series(details, HR_KEYS)
+    elapsed = _series(details, TIME_KEYS)
+    n = len(power or hr or [])
+    if not n:
+        print("\n采样流       ：无数据")
+        return
+    total = _num(elapsed[-1]) if elapsed and elapsed[-1] is not None else 0
+    dt = total / n if total else 1.0
+    print(f"\n采样流       ：{n} 点 ｜ 采样间隔 ≈ {dt:.2f}s ｜ 覆盖 {_dur(total)}")
+
+    curve = peak_curve(power, dt)
+    if curve:
+        print("\n峰值平均功率（整段活动内最长平均）")
+        for sec, w in curve:
+            print(f"  {_dur(sec):>8}  {w:6.0f}W")
+
+    if show_minutes and power:
+        print("\n逐分钟功率（末 25 分钟）")
+        tr = minute_trace(power, dt, 25)
+        for m, w in tr:
+            print(f"  min {m:>3}  {w:6.0f}W")
+    if show_minutes and hr:
+        print("\n逐分钟心率（末 25 分钟）")
+        tr = minute_trace(hr, dt, 25)
+        for m, h in tr:
+            print(f"  min {m:>3}  {h:6.0f}bpm")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--date", help="YYYY-MM-DD，默认昨天")
+    ap.add_argument("--id", help="直接指定 activityId")
+    ap.add_argument("--quiet-minutes", action="store_true", help="不打印逐分钟明细")
+    args = ap.parse_args()
+
+    g = connect()
+    print(f"✅ 已连接：{g.get_full_name()}")
+
+    if args.id:
+        acts = [g.get_activity(args.id)]
+    else:
+        day = (date.fromisoformat(args.date) if args.date
+               else date.today() - timedelta(days=1))
+        print(f"窗口：{day.isoformat()}")
+        acts = g.get_activities_by_date(day.isoformat(), day.isoformat()) or []
+
+    if not acts:
+        print("⚠️ 没有活动")
+        return 0
+
+    print(f"活动数：{len(acts)}")
+    for a in sorted(acts, key=lambda x: str(x.get("startTimeLocal") or "")):
+        inspect(g, a, show_minutes=not args.quiet_minutes)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
