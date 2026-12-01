@@ -133,8 +133,12 @@ def peak_curve(power, dt, windows=(60, 300, 600, 1200, 1800, 2700, 3600)):
     return out
 
 
-def minute_trace(series, dt, last_n=25):
-    """按分钟聚合，返回 [(min, avg)]；用于看心率/功率的时间走向。"""
+def minute_trace(series, dt, last_n=None):
+    """按分钟聚合，返回 [(min, avg)]；用于看心率/功率的时间走向。
+
+    last_n=None 表示全量输出 —— 判断「一次测试在哪一分钟崩的」必须看全程，
+    截掉前段会把最关键的掉速拐点藏在窗口外面。
+    """
     if not series or dt <= 0:
         return []
     per_min = max(1, int(round(60.0 / dt)))
@@ -191,8 +195,11 @@ def inspect(g, act, show_minutes=True):
                   f"{_fmt(lap.get('averageBikeCadence'), '', 0):>5}")
 
     # ── 采样流 ──
+    # ⚠️ maxchart 默认只有 2000 —— 55min 的骑行直接砍掉一半（2026-12-01 实测：
+    # 55:09 的活动只回来 1664 点、覆盖前 28min，**测试段整段不在里面**，
+    # 于是峰值功率曲线全是热身和冲刺段算出来的假数字）。必须显式放大。
     try:
-        details = g.get_activity_details(aid) or {}
+        details = g.get_activity_details(aid, maxchart=20000) or {}
     except Exception as e:
         print(f"\n采样流       ：读取失败（{type(e).__name__}）")
         return
@@ -205,8 +212,13 @@ def inspect(g, act, show_minutes=True):
         print("\n采样流       ：无数据")
         return
     total = _num(elapsed[-1]) if elapsed and elapsed[-1] is not None else 0
+    if not total:
+        total = dur                       # sumElapsed 缺失时用活动时长兜底
     dt = total / n if total else 1.0
     print(f"\n采样流       ：{n} 点 ｜ 采样间隔 ≈ {dt:.2f}s ｜ 覆盖 {_dur(total)}")
+    if dur and n * dt < 0.9 * dur:
+        print(f"   ⚠️ 采样流只覆盖 {n * dt:.0f}s / 活动 {dur:.0f}s —— 数据被截断，"
+              f"下面的峰值曲线与逐分钟表**不代表全程**，以分段表为准。")
 
     curve = peak_curve(power, dt)
     if curve:
@@ -215,14 +227,12 @@ def inspect(g, act, show_minutes=True):
             print(f"  {_dur(sec):>8}  {w:6.0f}W")
 
     if show_minutes and power:
-        print("\n逐分钟功率（末 25 分钟）")
-        tr = minute_trace(power, dt, 25)
-        for m, w in tr:
+        print("\n逐分钟功率（全程）")
+        for m, w in minute_trace(power, dt):
             print(f"  min {m:>3}  {w:6.0f}W")
     if show_minutes and hr:
-        print("\n逐分钟心率（末 25 分钟）")
-        tr = minute_trace(hr, dt, 25)
-        for m, h in tr:
+        print("\n逐分钟心率（全程）")
+        for m, h in minute_trace(hr, dt):
             print(f"  min {m:>3}  {h:6.0f}bpm")
 
 
