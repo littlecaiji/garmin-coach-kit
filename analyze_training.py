@@ -1562,6 +1562,31 @@ def _llm_context(state, lw, quality, strength_n, ctl, atl, tsb, body, heat, prev
 WEEKDAY_CN = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
 
+def _strength_target_last_week(st):
+    """上周**实际要求**的力量次数（用来评价上周完成度）。
+
+    ⚠️ 不能拿本周的 `strength_plan()["target"]` 回看上周：「日历只提议、完成度拍板」
+    的后果就是档位在周一才升，上周要求 1 次、本周要求 2 次。用本周目标去评上周，
+    会把「1/1 已完成」误报成「1/2 未达计划次数」，还会给出「先做到位再谈加重」的
+    错误结论 —— 而同一份报告的决策日志里明明写着「✅ 上周力量 1 次按计划完成」。
+    2026-12-07 实测（巩固期 minimal→力量重建 full）就是这个错法。
+
+    做法：按上周的日期重新推演一次 strength_plan。唯一需要还原的是上周的
+    `consecutive_missed`（advance 已把它改成本周的值）：
+      * 上周做过（consecutive_done > 0）⇒ 上周 missed 必为 0（做过就清零）；
+      * 上周没做        ⇒ 上周 missed = 本周 missed − 1（advance 每缺一周 +1）。
+    只改这一个字段的浅拷贝，不动传进来的 state。
+    """
+    prev = json.loads(json.dumps(st))
+    done = int(st.get("strength", {}).get("consecutive_done") or 0)
+    missed = int(st.get("strength", {}).get("consecutive_missed") or 0)
+    prev["strength"]["consecutive_missed"] = 0 if done > 0 else max(missed - 1, 0)
+    try:
+        return coach_state.strength_plan(prev, datetime.now() - timedelta(days=7))["target"]
+    except Exception:                                    # 推演失败别让整份报告挂掉
+        return coach_state.strength_plan(prev)["target"]
+
+
 def _write_weekly_plan(ftp, tsb, strength_done, ftp_str, heat=None, state=None,
                        gate=None):
     """Emit a detailed, follow-along weekly schedule (polarized 80/20).
@@ -1792,12 +1817,14 @@ def _write_weekly_plan(ftp, tsb, strength_done, ftp_str, heat=None, state=None,
     ]))
 
     # 周五：Z2 恢复骑（力量A 在 full / single 两档下同日进行）
+    # 评价的是**上周**的完成度 → 目标取上周档位，不是本周刚升上去的档位。
+    lw_st_target = _strength_target_last_week(st)
     _st_done_note = ("—— 已按计划完成，负重正在自动推进。"
-                     if strength_done >= sp["target"] else
+                     if strength_done >= lw_st_target else
                      "—— 未达计划次数，本周先做到位再谈加重。"
                      "（若你其实做了只是没记录，补一行到 `state/strength_log.md`。）")
     fri_lines = [
-        f"**上周力量实际完成 {strength_done}/{sp['target']} 次**{_st_done_note}",
+        f"**上周力量实际完成 {strength_done}/{lw_st_target} 次**{_st_done_note}",
     ]
     if has_a:
         fri_lines.insert(0, "**目标**：有氧积累（Z2）+ 本周力量主课。力量重心按 fitting（9/27）结论排布：**臀大肌 + 髂腰肌 + 核心**，治骨盆后倾→腰酸的本，兼补左腿偏弱（48%）。")
