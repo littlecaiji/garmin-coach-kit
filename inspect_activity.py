@@ -226,6 +226,45 @@ def inspect(g, act, show_minutes=True):
         for sec, w in curve:
             print(f"  {_dur(sec):>8}  {w:6.0f}W")
 
+    # ── 左右平衡 ──
+    # 为什么单独拎出来：左右比例**不是固定属性**，它随功率、踏频、疲劳漂移。
+    # 「台子上左腿多、路骑右腿多」这种反转，只看整课均值永远分不清是设定差异
+    # 还是「骑久了弱侧先掉」。按 lap 展开才能看到漂移方向。
+    _keys = [m.get("key") for m in (details.get("metricDescriptors") or []) if m.get("key")]
+    _bkey = next((k for k in _keys if "alance" in k.lower()), None)
+    if _bkey:
+        _lr = _series(details, (_bkey,))
+        print(f"\n左右平衡（{_bkey}，按分段 · L 为左脚占比）")
+        print("  #  时长      平均W    L%     R%")
+        _all = []
+        _t = 0.0
+        for i, lap in enumerate(laps, 1):
+            _d = _num(lap.get("duration"))
+            i0 = int(round(_t / dt))
+            i1 = int(round((_t + _d) / dt))
+            _t += _d
+            chunk = [v for v in _lr[i0:i1] if v is not None]
+            if not chunk:
+                continue
+            v = sum(chunk) / len(chunk)
+            if v <= 1.5:                   # 有的固件存 0–1 比例
+                v *= 100.0
+            if not (1.0 < v < 99.0):       # 0/100 = 单侧无数据（滑行时解锁等）
+                continue
+            _all.append(v)
+            print(f"  {i:<2} {_dur(_d):<9} {_num(lap.get('averagePower')):6.0f}  "
+                  f"{v:5.1f}  {100 - v:5.1f}")
+        if _all:
+            print(f"  → 全段均值 L {sum(_all) / len(_all):.1f} / "
+                  f"R {100 - sum(_all) / len(_all):.1f}"
+                  f" ｜ 前 1/3 L {sum(_all[:max(1, len(_all) // 3)]) / max(1, len(_all) // 3):.1f}"
+                  f" ｜ 后 1/3 L {sum(_all[-max(1, len(_all) // 3):]) / max(1, len(_all) // 3):.1f}")
+    elif "--dump-keys" in sys.argv:
+        print(f"\n左右平衡    ：未找到含 'alance' 的指标。可用 key（{len(_keys)} 个）：")
+        print("   " + ", ".join(_keys))
+    else:
+        print("\n左右平衡    ：该活动没有左右平衡数据（单边功率计或未记录）")
+
     if show_minutes and power:
         print("\n逐分钟功率（全程）")
         for m, w in minute_trace(power, dt):
@@ -241,6 +280,8 @@ def main() -> int:
     ap.add_argument("--date", help="YYYY-MM-DD，默认昨天")
     ap.add_argument("--id", help="直接指定 activityId")
     ap.add_argument("--quiet-minutes", action="store_true", help="不打印逐分钟明细")
+    ap.add_argument("--dump-keys", action="store_true",
+                    help="找不到左右平衡时，列出该活动全部指标 key")
     args = ap.parse_args()
 
     g = connect()
