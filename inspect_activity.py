@@ -232,9 +232,13 @@ def inspect(g, act, show_minutes=True):
     # 还是「骑久了弱侧先掉」。按 lap 展开才能看到漂移方向。
     _keys = [m.get("key") for m in (details.get("metricDescriptors") or []) if m.get("key")]
     _bkey = next((k for k in _keys if "alance" in k.lower()), None)
+    # ⚠️ 量纲/方向都要看 key 名：固件里叫 directRightBalance 的，**值就是右脚占比**。
+    # 2026-12-07 踩过：默认按左脚解读，把 52/48 印成「左多」，和 fitting 的
+    # 「左48/右52」正好镜像，差点得出「左右反转」的错误结论。
+    _is_right = "ight" in (_bkey or "").lower()
     if _bkey:
         _lr = _series(details, (_bkey,))
-        print(f"\n左右平衡（{_bkey}，按分段 · L 为左脚占比）")
+        print(f"\n左右平衡（{_bkey} · 值= {'右脚' if _is_right else '左脚'}占比，按分段）")
         print("  #  时长      平均W    L%     R%")
         _all = []
         _t = 0.0
@@ -251,14 +255,17 @@ def inspect(g, act, show_minutes=True):
                 v *= 100.0
             if not (1.0 < v < 99.0):       # 0/100 = 单侧无数据（滑行时解锁等）
                 continue
-            _all.append(v)
+            left = (100.0 - v) if _is_right else v
+            _all.append(left)
             print(f"  {i:<2} {_dur(_d):<9} {_num(lap.get('averagePower')):6.0f}  "
-                  f"{v:5.1f}  {100 - v:5.1f}")
+                  f"{left:5.1f}  {100 - left:5.1f}")
         if _all:
-            print(f"  → 全段均值 L {sum(_all) / len(_all):.1f} / "
-                  f"R {100 - sum(_all) / len(_all):.1f}"
-                  f" ｜ 前 1/3 L {sum(_all[:max(1, len(_all) // 3)]) / max(1, len(_all) // 3):.1f}"
-                  f" ｜ 后 1/3 L {sum(_all[-max(1, len(_all) // 3):]) / max(1, len(_all) // 3):.1f}")
+            _m = lambda xs: sum(xs) / len(xs)
+            _k = max(1, len(_all) // 3)
+            print(f"  → 全段 L {_m(_all):.1f} / R {100 - _m(_all):.1f}"
+                  f" ｜ 前 1/3 L {_m(_all[:_k]):.1f}"
+                  f" ｜ 中 1/3 L {_m(_all[_k:len(_all) - _k]):.1f}"
+                  f" ｜ 后 1/3 L {_m(_all[-_k:]):.1f}")
     elif "--dump-keys" in sys.argv:
         print(f"\n左右平衡    ：未找到含 'alance' 的指标。可用 key（{len(_keys)} 个）：")
         print("   " + ", ".join(_keys))
