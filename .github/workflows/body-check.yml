@@ -1,0 +1,85 @@
+name: 恢复状态体检（只读）
+
+# 周报一周一次，而「我现在能不能上强度」随时会问。周报里的恢复表是
+# 「上周 Mon–Sun」聚合，看不到今早刚出的 HRV；闸门看的是最近 14 天趋势。
+# 这个工作流把闸门的输入与输出直接打出来，判定直接调用 coach_state.autonomic_gate，
+# 不复制判断逻辑 —— 否则会出现「脚本说恢复了、周报说没恢复」。
+#
+# ⚠️ 与其它工作流共用同一族轮转 token：
+#   1. concurrency group 必须是 garmin-tokens；
+#   2. 跑完必须把轮转结果回写 secret，只读不回写 = 烧掉一张票。
+#
+# 只读：不碰 state、不推课表、不发通知。
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "回溯天数（默认 14，与闸门窗口一致）"
+        type: string
+        default: "14"
+
+concurrency:
+  group: garmin-tokens
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  body:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      TZ: Asia/Shanghai
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+
+      - name: 还原 token（从 secret）
+        env:
+          GARMIN_TOKENS_B64: ${{ secrets.GARMIN_TOKENS_B64 }}
+        run: |
+          if [ -z "$GARMIN_TOKENS_B64" ]; then
+            echo "::error::缺少 secret GARMIN_TOKENS_B64"
+            exit 1
+          fi
+          mkdir -p ~/.garminconnect
+          echo "$GARMIN_TOKENS_B64" | base64 -d > ~/.garminconnect/garmin_tokens.json
+          chmod 600 ~/.garminconnect/garmin_tokens.json
+          echo "BEFORE=$(sha256sum ~/.garminconnect/garmin_tokens.json | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: 体检
+        env:
+          DAYS: ${{ inputs.days }}
+        run: python body_check.py --days "${DAYS:-14}"
+
+      - name: 回写 token（仅当轮转了）
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          AFTER=$(sha256sum ~/.garminconnect/garmin_tokens.json 2>/dev/null | cut -d' ' -f1)
+          if [ -z "$AFTER" ] || [ "$AFTER" = "$BEFORE" ]; then
+            echo "::notice::token 未变化，无需回写"
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::token 已轮转但缺少 GH_PAT —— 不回写会让 secret 里的 token 变成废票"
+            exit 1
+          fi
+          base64 -w0 ~/.garminconnect/garmin_tokens.json > /tmp/token.b64
+          gh secret set GARMIN_TOKENS_B64 --repo "${{ github.repository }}" \
+            --body "$(cat /tmp/token.b64)"
+          echo "::notice::GARMIN_TOKENS_B64 已回写（本次运行触发了 token 轮转）"
