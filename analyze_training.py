@@ -1239,9 +1239,31 @@ def _write_recommendations(acts, prev, ctl, atl, tsb, heat=None, body=None,
         # even when whole-ride IF stays below the threshold (recovery blocks
         # drag IF down the same way they drag NP down).
         hit_quality = any(s["done"] > 0 for s in quality)
-        if high < 1 and not hit_quality and not blocked:
+        need_hi = high < 1 and not hit_quality and not blocked
+        # 「全部落在节奏区间（IF 0.70-0.80）」曾经是写死的一句话。2026-12-14 实测踩到：
+        # 上周 3 次骑行 IF 0.55/0.57/0.58（纯 Z2），报告却断言「全部落在节奏区间」，
+        # 而同一段下面紧接着又说「基础有氧占比偏高」—— 两句互相打架，且都是事实错误，
+        # 会把一个本来该「先把 Z2 时长做够」的人往「再加一次强度」的方向推。
+        # 判据是什么就写什么：这一段只能按实际 IF 分布描述。
+        _cyc = [a for a in acts
+                if a.get("activityType", {}).get("typeKey", "") in CYCLING_TYPES]
+        _ifs = sorted(x for x in ((a.get("intensityFactor", 0) or 0)
+                                  for a in (_cyc or acts)) if x)
+        _tempo_n = max(mid - high, 0)
+        if _tempo_n:
+            _dist = (f"有 {_tempo_n} 次落在节奏区间"
+                     f"（IF {CONFIG['if_tempo']:.2f}–{CONFIG['if_threshold']:.2f}）")
+        elif _ifs and z2 >= len(acts):
+            _rng = (f"{_ifs[0]:.2f}" if abs(_ifs[0] - _ifs[-1]) < 0.005
+                    else f"{_ifs[0]:.2f}–{_ifs[-1]:.2f}")
+            _dist = f"全部在 Z2 基础有氧区间（IF {_rng}）"
+        elif _ifs:
+            _dist = f"最高 IF 只有 {_ifs[-1]:.2f}，没有阈值以上刺激"
+        else:
+            _dist = "缺少可判定的 IF 数据"
+        if need_hi:
             recs.append(
-                f"⚡ **缺少高强度**: 上周 {len(acts)} 次训练全部落在节奏区间（IF 0.70-0.80），"
+                f"⚡ **缺少高强度**: 上周 {len(acts)} 次训练{_dist}，"
                 "无阈值以上刺激，长期会钝化无氧能力。本周建议插入 1 次阈值/间歇质量课：\n"
                 f"   •  方案A（阈值）: 热身15min + **3×10min @ {_pz(ftp, 95, 105)}**（Z4，组间慢骑5min） + 放松10min\n"
                 f"   •  方案B（VO2max）: 热身15min + **5×3min @ {_pz(ftp, 110, 120)}**（Z5，组间3min恢复） + 放松10min\n"
@@ -1252,7 +1274,9 @@ def _write_recommendations(acts, prev, ctl, atl, tsb, heat=None, body=None,
                 "Z3 是性价比最低的灰色区（既没拿到低强度恢复、也没拿到高强度刺激）。"
                 "建议改为极化分配：约 80% 骑行量压到 Z2 有氧、仅 1–2 次集中冲高（阈值/间歇，"
                 "每周高强度≤2 次且与长骑隔天），形成「低-高」两极分布，比长期卡在 Z3 更能提升阈值功率与 VO2max。")
-        elif z2 > max(len(acts) * 0.6, 2):
+        elif not need_hi and z2 > max(len(acts) * 0.6, 2):
+            # need_hi 时上面那条已经把「缺高强度」说完，这里再补一句「基础有氧偏高」
+            # 就是同一件事说两遍（2026-12-14 实测：两句同时出现在同一段里）。
             recs.append("⚖️ **强度结构**: 基础有氧占比偏高，适当加入高强度间歇（如1-2组5-10分钟阈值）提升效率")
 
     # — Training volume & frequency —

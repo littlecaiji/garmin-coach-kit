@@ -1046,7 +1046,7 @@ def compliance_from(sessions_quality, strength_sessions, long_act, ftp_estimate)
 
 
 def longest_ride(acts, exclude=None):
-    """上周（或本周）骑行里距离最长的一次。
+    """上周（或本周）骑行里**时长**最长的一次（无时长字段才按距离）。
 
     ⚠️ 「距离最长的骑行」不等于「长骑」。2026-11-30 实测踩到：上周只做了
     周一阈值 4×10 和周三 VO2 6×3，周六长骑没做 —— 但阈值课是 42.9km，
@@ -1063,7 +1063,16 @@ def longest_ride(acts, exclude=None):
              if (a.get("distance") or 0) > 0
              and a.get("activityType", {}).get("typeKey", "") not in ("strength_training",)
              and (a.get("name") or "") not in names]
-    return max(rides, key=lambda a: a.get("distance") or 0) if rides else None
+    # ⚠️ 必须按**时长**选，不能按距离。2026-12-14 实测踩到：上周室内 105min@IF0.57
+    # （虚拟 25.2km）和 75min@IF0.58（虚拟 36.2km）两次骑行，按距离选中的是 75min
+    # 那次 —— 报告于是写「长骑 75min（计划 240min），完成率 31%」，而真实最长是
+    # 105min（44%）。室内距离是按功率估出来的虚拟里程，等于「功率越高里程越长」，
+    # 按距离排序就是在奖励强度、惩罚慢骑 —— 恰好和「长骑必须死守 Z2」相反。
+    # 下游消费的全是分钟（long_ride_min / ≥90min 准入 / 计划完成率），所以这里
+    # 的判据只能是时长；没有时长字段才退回距离。
+    def _key(a):
+        return ((a.get("duration") or 0), (a.get("distance") or 0))
+    return max(rides, key=_key) if rides else None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
