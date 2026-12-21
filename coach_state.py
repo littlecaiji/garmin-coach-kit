@@ -48,6 +48,8 @@ STATE_DIR = os.path.join(DATA_DIR, "state")
 STATE_PATH = os.path.join(STATE_DIR, "training_state.json")
 # 力量补录日志 —— 见本文件「力量训练手动补录」一节
 STRENGTH_LOG_PATH = os.path.join(STATE_DIR, "strength_log.md")
+# 本周临时替代课表（如车坏/出差：把骑行课换成力量课）。按 ISO 周生效，过周自动失效。
+PLAN_OVERRIDE_PATH = os.path.join(STATE_DIR, "plan_override.json")
 
 SCHEMA_VERSION = 1
 
@@ -1156,6 +1158,42 @@ def _fill_kg(movements, weights):
             m["kg"] = float(weights.get(key, 0))
         out.append(m)
     return out
+
+
+def week_override(today=None):
+    """本周临时替代课表（state/plan_override.json）。
+
+    仅当文件里的 ``week`` 等于当前 ISO 周才生效 —— 过一周自动失效，不会残留在
+    下周课表里。文件缺失/损坏一律返回 None（不阻断正常排课）。
+
+    结构示例（车坏停骑一周）::
+
+        {"week": "2026-W52", "strength_only": true,
+         "reason": "车坏停骑",
+         "sessions": [{"offset": 0, "kind": "A"}, {"offset": 2, "kind": "B"},
+                      {"offset": 4, "kind": "A"}, {"offset": 5, "kind": "B_min"}]}
+    """
+    today = today or datetime.now()
+    try:
+        with open(PLAN_OVERRIDE_PATH, encoding="utf-8") as f:
+            ov = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(ov, dict) or ov.get("week") != week_key(today):
+        return None
+    return ov
+
+
+def strength_tables(state):
+    """三套力量动作表（已按 state 填好负重）：A 主课 / B 辅课 / B_min 精简版。
+
+    与档位无关的原始表 —— 供「临时替代课表」这类需要跨档位取课的调用方使用。
+    正常排课请用 strength_plan()（它会按档位裁掉不该出现的课）。
+    """
+    w = state["strength"]["weights"]
+    return {"A": _fill_kg(STRENGTH_A, w),
+            "B": _fill_kg(STRENGTH_B, w),
+            "B_min": _fill_kg(STRENGTH_B_MIN, w)}
 
 
 def strength_plan(state, today=None):

@@ -702,6 +702,28 @@ check("peak 阶段上限 360（6h 硬顶）",
 check("taper 阶段仍压到 150（减量不可突破）",
       cs.planned_long_ride_min(_lr, "taper"), 150)
 
+# ── 本周临时替代课表（state/plan_override.json）──────────────────────────
+# 2026-12-21 需求：车坏停骑一周，把本周骑行课换成力量课。按 ISO 周生效，
+# 过周自动失效；坏文件不能阻断正常排课。
+import json as _json, os as _os, tempfile as _tf
+_tmp = _tf.mkdtemp()
+_old_path = cs.PLAN_OVERRIDE_PATH
+cs.PLAN_OVERRIDE_PATH = _os.path.join(_tmp, "plan_override.json")
+_T52 = _dtime.datetime(2026, 12, 21, 10, 0)
+check("无 override 文件 → None", cs.week_override(_T52), None)
+_json.dump({"week": "2026-W52", "strength_only": True,
+            "sessions": [{"offset": 0, "kind": "A"}]},
+           open(cs.PLAN_OVERRIDE_PATH, "w"))
+_ov = cs.week_override(_T52)
+check("本周 override 生效", bool(_ov and _ov.get("strength_only")), True)
+check("跨周 override 自动失效", cs.week_override(_T52 + timedelta(days=7)), None)
+open(cs.PLAN_OVERRIDE_PATH, "w").write("{bad")
+check("坏 override 文件不阻断排课", cs.week_override(_T52), None)
+cs.PLAN_OVERRIDE_PATH = _old_path
+_st = base()
+_tb = cs.strength_tables(_st)
+check("strength_tables 三套齐全", sorted(_tb.keys()), ["A", "B", "B_min"])
+
 print("\n" + "=" * 56)
 if FAIL:
     print(f"❌ {len(FAIL)} 项失败：")

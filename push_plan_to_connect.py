@@ -280,6 +280,45 @@ def _zone(ftp, lo, hi):
     return round(ftp * lo / 100), round(ftp * hi / 100)
 
 
+def _build_strength_only_plan(st, d, ov):
+    """替代课表：按 override.sessions 把指定天排成力量课（A / B / B_min）。"""
+    tables = coach_state.strength_tables(st)
+    plan = []
+    for i, s in enumerate(ov.get("sessions") or []):
+        try:
+            off = int(s.get("offset", 0))
+        except Exception:
+            continue
+        kind = str(s.get("kind") or "A")
+        if kind not in tables or not (0 <= off <= 6):
+            continue
+        moves = tables[kind]
+        if kind == "A":
+            warm, nxt = _warmup_steps(1, STRENGTH_WARMUP_A)
+            body, nxt = _strength_steps(nxt, moves)
+            stretch, _ = _stretch_steps(nxt, POST_RIDE_STRETCHES)
+            name = f"{NAME_PREFIX}·力量训练A（停骑替代）"
+            desc = ("本周停骑（替代原骑行课）：主力量A 45-50min —— 热身 4 个动态激活动作 → "
+                    + coach_state.describe_movements(moves).replace("**", "")
+                    + "；动作质量>负荷；收尾 9min 拉伸流程")
+            dur = 2700
+        else:
+            minimal = kind == "B_min"
+            warm, nxt = _warmup_steps(1, STRENGTH_WARMUP_B)
+            body, nxt = _strength_steps(nxt, moves)
+            stretch, _ = _stretch_steps(nxt, POST_RIDE_STRETCHES)
+            tag = "精简版" if minimal else ""
+            name = f"{NAME_PREFIX}·力量训练B{tag}（停骑替代）"
+            desc = ("本周停骑（替代原骑行课）：" + ("B 精简版 20-25min，只求完成 —— " if minimal
+                    else "力量B 35-40min（核心稳定+髋外展+单腿平衡）—— ")
+                    + coach_state.describe_movements(moves).replace("**", "")
+                    + "；左腿优先；收尾 9min 拉伸流程 + 鹅足放松")
+            dur = 2160
+        plan.append((off, d(off), _workout(name, desc, STRENGTH, warm + body + stretch, dur)))
+    plan.sort(key=lambda p: p[0])
+    return plan
+
+
 def build_plan(ftp, hot=False, state=None):
     """Return list of (weekday, date_str, workout_payload) for the current week.
 
@@ -316,6 +355,12 @@ def build_plan(ftp, hot=False, state=None):
     today = datetime.now()
     monday = today - timedelta(days=today.weekday())
     d = lambda off: (monday + timedelta(days=off)).strftime("%Y-%m-%d")
+
+    # 本周临时替代课表（state/plan_override.json，按 ISO 周生效）——
+    # 例如车坏停骑：把骑行课的位置换成力量课。只影响本周课表，不碰 state 进度。
+    ov = coach_state.week_override(today)
+    if ov and ov.get("strength_only"):
+        return _build_strength_only_plan(st, d, ov)
 
     thr_lo, thr_hi = _zone(ftp, 94, 101)      # 阈值 Z4
     z2r_lo, z2r_hi = _zone(ftp, 56, 68)       # Z2 恢复骑
@@ -845,6 +890,11 @@ def main():
             print(f"❌ 推送失败 {date} {name}: {e}")
 
     if created:
+        _ov = coach_state.week_override()
+        if _ov and _ov.get("strength_only"):
+            print("\n🎉 本周已按替代课表推送（停骑·力量替代）："
+                  + " / ".join(f"{x[1]} {x[2]['workoutName']}" for x in plan))
+            return
         # 力量那几天按档位说，别再写死「周五力量A / 周日力量B」——
         # single 档周日是没有课的，写死会让人以为推漏了。
         _strength_days = {

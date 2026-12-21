@@ -1,0 +1,86 @@
+name: 推送课表 · 只推 Garmin
+
+# 只推课表，不生成/不改报告、不发微信。
+# 用途：state 之外需要临时改本周课表时（例如 state/plan_override.json 的停骑替代周）。
+# 与 weekly-report / token-keepalive 共用 concurrency group garmin-tokens：
+# 三者都会刷新 Garmin refresh token 并回写 secret，绝不可并行。
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只演练不真的推课表（push_plan_to_connect.py --dry-run）"
+        type: boolean
+        default: false
+
+concurrency:
+  group: garmin-tokens
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  push-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Asia/Shanghai
+      DATA_DIR: ${{ github.workspace }}/data
+      DATA_REPO: littlecaiji/garmin-training-data
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 拉取数据仓库（私有）
+        uses: actions/checkout@v4
+        with:
+          repository: littlecaiji/garmin-training-data
+          token: ${{ secrets.GH_PAT }}
+          path: data
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+
+      - name: 写入 Garmin 登录态
+        env:
+          GARMIN_TOKENS_B64: ${{ secrets.GARMIN_TOKENS_B64 }}
+        run: |
+          if [ -z "$GARMIN_TOKENS_B64" ]; then
+            echo "::error::缺少 secret GARMIN_TOKENS_B64，请先按 README 添加"
+            exit 1
+          fi
+          mkdir -p ~/.garminconnect
+          echo "$GARMIN_TOKENS_B64" | base64 -d > ~/.garminconnect/garmin_tokens.json
+          chmod 600 ~/.garminconnect/garmin_tokens.json
+          echo "token 已写入（$(wc -c < ~/.garminconnect/garmin_tokens.json) bytes）"
+
+      - name: 推送课表到 Garmin Connect
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python push_plan_to_connect.py --dry-run
+          else
+            python push_plan_to_connect.py
+          fi
+
+      - name: 回写刷新后的 token（自愈）
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          TOKEN="$HOME/.garminconnect/garmin_tokens.json"
+          if [ -f "$TOKEN" ] && [ -n "$GH_TOKEN" ]; then
+            base64 -w0 "$TOKEN" > /tmp/token.b64
+            gh secret set GARMIN_TOKENS_B64 --repo "${{ github.repository }}" \
+              --body "$(cat /tmp/token.b64)"
+            echo "::notice::token 已回写 secret"
+          else
+            echo "::warning::没有 token 文件或缺少 GH_PAT，跳过回写"
+          fi
