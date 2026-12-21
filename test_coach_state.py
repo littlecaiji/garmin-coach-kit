@@ -183,6 +183,16 @@ check("质量课不算长骑（排除后无长骑）",
       cs.longest_ride(_acts, exclude=_quality), None)
 check("不传 exclude 时仍取最长（向后兼容）",
       cs.longest_ride(_acts)["name"], "建议·阈值课 4×10min")
+# 生产活动字段是 activityName（不是 name）—— 2026-12-21 实测踩到排除失效
+_acts_real = [
+    {"activityName": "建议·阈值课 4×10min", "distance": 38100, "duration": 4520,
+     "activityType": {"typeKey": "indoor_cycling"}},
+    {"activityName": "建议·VO2max间歇 7×3min", "distance": 33200, "duration": 4020,
+     "activityType": {"typeKey": "indoor_cycling"}},
+]
+_quality_real = [{"name": a["activityName"]} for a in _acts_real]
+check("activityName 的质量课也要被排除（生产字段）",
+      cs.longest_ride(_acts_real, exclude=_quality_real), None)
 check("真长骑仍能被选中",
       cs.longest_ride(_acts + [{"name": "宁波 公路骑行", "distance": 99000,
                                 "duration": 13920,

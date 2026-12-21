@@ -1518,7 +1518,8 @@ def _llm_context(state, lw, quality, strength_n, ctl, atl, tsb, body, heat, prev
     它才知道这一周已经被定性为「有氧恢复周」。
     """
     phase = state["goal"].get("phase", "base")
-    long_act = coach_state.longest_ride(lw)
+    # 质量课不算长骑（同 compliance_from：否则模型会把阈值课当长骑点评）
+    long_act = coach_state.longest_ride(lw, exclude=quality)
     planned_long = coach_state.planned_long_ride_min(state, phase)
     gate = gate or {}
     blocked = bool(gate.get("blocked"))

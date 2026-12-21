@@ -1058,11 +1058,17 @@ def longest_ride(acts, exclude=None):
     所以这里必须把结构化质量课排除掉：它们不是长骑。
     exclude 传质量课会话列表（`compliance_from` 里那批），按 name 匹配。
     """
-    names = {(s.get("name") or "") for s in (exclude or []) if s.get("name")}
+    names = {(s.get("name") or "").strip() for s in (exclude or [])
+             if s.get("name")}
+    # ⚠️ Garmin 活动的字段是 activityName，不是 name（本地夹具里才是 name）。
+    # 2026-12-21 实测踩到：只读 a["name"] → 生产环境永远匹配不上，质量课从未
+    # 被排除，12/14 的 75min 阈值课又被当成长骑写进 last_long_min/IF 0.81。
+    def _act_name(a):
+        return (a.get("activityName") or a.get("name") or "").strip()
     rides = [a for a in acts
              if (a.get("distance") or 0) > 0
              and a.get("activityType", {}).get("typeKey", "") not in ("strength_training",)
-             and (a.get("name") or "") not in names]
+             and _act_name(a) not in names]
     # ⚠️ 必须按**时长**选，不能按距离。2026-12-14 实测踩到：上周室内 105min@IF0.57
     # （虚拟 25.2km）和 75min@IF0.58（虚拟 36.2km）两次骑行，按距离选中的是 75min
     # 那次 —— 报告于是写「长骑 75min（计划 240min），完成率 31%」，而真实最长是
